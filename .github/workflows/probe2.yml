@@ -1,0 +1,8 @@
+name: Probe2
+on:
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: macos-latest
+    steps:
+      - run: echo alive; xcodebuild -version
