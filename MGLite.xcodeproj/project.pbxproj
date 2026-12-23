@@ -62,6 +62,7 @@
 				A10000000000000000000025 /* Resources */,
 				A10000000000000000000026 /* Products */,
 			);
+			path = MGLite;
 			sourceTree = "<group>";
 		};
 		A10000000000000000000024 /* Sources */ = {
