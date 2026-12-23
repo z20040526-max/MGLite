@@ -1,0 +1,104 @@
+name: Build MGLite IPA
+
+# 无 Mac 出包：GitHub macOS runner 编译，产出未签名 MGLite.ipa，
+# 下载后用 Sideloadly / AltStore / TrollStore 签名安装。
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Bundle Identifier（改成你自己的唯一值）"
+        required: false
+        default: "com.mglite.app"
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          swift --version
+          echo "SDK path: $(xcrun --sdk iphoneos --show-sdk-path)"
+
+      - name: List schemes
+        run: xcodebuild -list -project MGLite.xcodeproj
+
+      - name: Build (unsigned)
+        id: build
+        continue-on-error: true
+        env:
+          BID: ${{ github.event.inputs.bundle_id || 'com.mglite.app' }}
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project MGLite.xcodeproj \
+            -scheme MGLite \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DD" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BID" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            ENABLE_BITCODE=NO \
+            SWIFT_VERSION=5.0 \
+            2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Show errors on failure
+        if: steps.build.outcome == 'failure'
+        run: |
+          echo "=== 编译错误（前 200 行）==="
+          grep -E "error:|warning: .*never used" "$RUNNER_TEMP/build.log" | head -200 || true
+
+      - name: Fail if build failed
+        if: steps.build.outcome == 'failure'
+        run: exit 1
+
+      - name: Package IPA
+        run: |
+          set -e
+          APP=$(find "$RUNNER_TEMP/DD/Build/Products" -maxdepth 2 -name "MGLite.app" -type d | head -1)
+          echo "APP=$APP"
+          test -d "$APP" || { echo "找不到 MGLite.app"; find "$RUNNER_TEMP/DD" -name "*.app" | head; exit 1; }
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          /usr/bin/zip -qry MGLite.ipa Payload
+          ls -lh MGLite.ipa
+          echo "IPA_PATH=$RUNNER_TEMP/MGLite.ipa" >> "$GITHUB_ENV"
+
+      - name: Verify artifact
+        run: |
+          set -e
+          APP=$(find "$RUNNER_TEMP/DD/Build/Products" -maxdepth 2 -name "MGLite.app" -type d | head -1)
+          file "$APP/MGLite"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist"
+          echo "--- signing state (应为未签名) ---"
+          codesign -dv "$APP" 2>&1 | head -5 || true
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MGLite.ipa
+          path: ${{ env.IPA_PATH }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
+          retention-days: 7
